@@ -67,6 +67,7 @@ esp_err_t camera_source_start(camera_source_t *source);
 esp_err_t camera_source_set_jpeg_quality(camera_source_t *source, uint8_t quality);
 void camera_source_get_info(camera_source_t *source, camera_source_info_t *info);
 bool camera_source_is_active(camera_source_t *source);
+uint64_t camera_source_last_frame_age_ms(camera_source_t *source);
 void camera_source_destroy(camera_source_t *source);
 
 #ifdef __cplusplus

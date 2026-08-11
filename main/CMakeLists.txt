@@ -1,6 +1,7 @@
 set(srcs "simple_video_server_example.c"
          "camera_source.c"
          "ws_streamer.c"
+         "tcp_streamer.c"
          "fitness_ui.c"
          "assets/fitness_muscle_base.c"
          "assets/fitness_muscle_regions.c"

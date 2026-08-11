@@ -1,5 +1,6 @@
 #include "camera_source.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
 #include <stdio.h>
@@ -34,7 +35,7 @@
 #define USB_OPEN_RETRY_DELAY_MS 2000
 #define USB_WS_SEND_INTERVAL_MS 50
 #define CSI_WS_SEND_INTERVAL_MS 66
-#define CAMERA_PROCESSING_CORE  1
+#define CAMERA_PROCESSING_CORE  0
 #if CONFIG_EXAMPLE_USB_MINIMAL_VALIDATION_MODE || CONFIG_EXAMPLE_USB_NETWORK_VALIDATION_MODE
 #define DROP_LOG_INTERVAL_MS    5000
 #else
@@ -61,6 +62,8 @@ struct camera_source {
     volatile TaskHandle_t task;
     volatile bool active;
     volatile bool stop_requested;
+    volatile uint64_t started_ms;
+    volatile uint64_t last_frame_ms;
     uint32_t incomplete_mjpeg_drop_count;
     uint64_t next_incomplete_mjpeg_log_ms;
     uint32_t mjpeg_padding_trim_count;
@@ -464,13 +467,20 @@ static void capture_task(void *arg)
         };
 
         if (ioctl(source->fd, VIDIOC_DQBUF, &buf) != 0) {
-            if (source->config.kind == CAMERA_SOURCE_KIND_USB_UVC &&
-                ++dqbuf_failures >= USB_DQBUF_FAILURE_LIMIT) {
-                ESP_LOGW(TAG, "cam%d: no USB frames for %dms, marking source offline",
-                         source->config.camera_id,
-                         USB_DQBUF_TIMEOUT_MS * USB_DQBUF_FAILURE_LIMIT);
-                __atomic_store_n(&source->active, false, __ATOMIC_RELEASE);
-                break;
+            if (source->config.kind == CAMERA_SOURCE_KIND_USB_UVC) {
+                dqbuf_failures++;
+                if (dqbuf_failures == 1 || dqbuf_failures == 5) {
+                    ESP_LOGW(TAG, "cam%d: USB dequeue timeout/error (%" PRIu32 "/%d), errno=%d",
+                             source->config.camera_id, dqbuf_failures,
+                             USB_DQBUF_FAILURE_LIMIT, errno);
+                }
+                if (dqbuf_failures >= USB_DQBUF_FAILURE_LIMIT) {
+                    ESP_LOGE(TAG, "cam%d: no USB frames for %dms; requesting stream rebuild",
+                             source->config.camera_id,
+                             USB_DQBUF_TIMEOUT_MS * USB_DQBUF_FAILURE_LIMIT);
+                    __atomic_store_n(&source->active, false, __ATOMIC_RELEASE);
+                    break;
+                }
             }
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
@@ -604,6 +614,7 @@ static void capture_task(void *arg)
         if (source->config.frame_cb) {
             source->config.frame_cb(&frame, source->config.user_ctx);
         }
+        __atomic_store_n(&source->last_frame_ms, timestamp_ms, __ATOMIC_RELEASE);
         last_send_ms = timestamp_ms;
 
         ioctl(source->fd, VIDIOC_QBUF, &buf);
@@ -678,6 +689,10 @@ esp_err_t camera_source_start(camera_source_t *source)
     snprintf(task_name, sizeof(task_name), "cam_src_%d", source->config.camera_id);
     TaskHandle_t task = NULL;
     __atomic_store_n(&source->stop_requested, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&source->started_ms,
+                     (uint64_t)(esp_timer_get_time() / 1000),
+                     __ATOMIC_RELEASE);
+    __atomic_store_n(&source->last_frame_ms, 0, __ATOMIC_RELEASE);
     BaseType_t ok = xTaskCreatePinnedToCore(capture_task, task_name, 1024 * 7,
                                             source, 6, &task, CAMERA_PROCESSING_CORE);
     if (ok != pdPASS) {
@@ -737,6 +752,19 @@ void camera_source_get_info(camera_source_t *source, camera_source_info_t *info)
 bool camera_source_is_active(camera_source_t *source)
 {
     return source && __atomic_load_n(&source->active, __ATOMIC_ACQUIRE);
+}
+
+uint64_t camera_source_last_frame_age_ms(camera_source_t *source)
+{
+    if (!source) {
+        return UINT64_MAX;
+    }
+
+    uint64_t last_frame_ms = __atomic_load_n(&source->last_frame_ms, __ATOMIC_ACQUIRE);
+    uint64_t reference_ms = last_frame_ms ? last_frame_ms :
+                            __atomic_load_n(&source->started_ms, __ATOMIC_ACQUIRE);
+    uint64_t now_ms = (uint64_t)(esp_timer_get_time() / 1000);
+    return now_ms >= reference_ms ? now_ms - reference_ms : 0;
 }
 
 void camera_source_destroy(camera_source_t *source)

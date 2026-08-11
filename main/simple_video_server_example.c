@@ -35,6 +35,7 @@
 #include "remote_log.h"
 #include "sta_connect.h"
 #include "wifi_cred_store.h"
+#include "tcp_streamer.h"
 #include "ws_streamer.h"
 
 #include "voice_output.h"
@@ -43,6 +44,8 @@
 #define EXAMPLE_MDNS_HOST_NAME CONFIG_EXAMPLE_MDNS_HOST_NAME
 #define CSI_JPEG_QUALITY       CONFIG_EXAMPLE_JPEG_COMPRESSION_QUALITY
 #define USB_JPEG_QUALITY       45
+#define USB_CAPTURE_TARGET_FPS 60
+#define USB_FRAME_STALE_MS     5000
 
 extern const uint8_t index_html_gz_start[] asm("_binary_index_html_gz_start");
 extern const uint8_t index_html_gz_end[] asm("_binary_index_html_gz_end");
@@ -118,13 +121,15 @@ static esp_err_t camera_frame_cb(const camera_source_frame_t *frame, void *user_
     return ESP_OK;
 #else
 
-    ws_streamer_frame_t ws_frame = {
+    tcp_streamer_frame_t tcp_frame = {
         .camera_id = frame->camera_id,
         .timestamp_ms = frame->timestamp_ms,
         .jpeg_data = frame->jpeg_data,
         .jpeg_len = frame->jpeg_len,
+        .width = frame->width,
+        .height = frame->height,
     };
-    return ws_streamer_submit(&ws_frame);
+    return tcp_streamer_submit(&tcp_frame);
 #endif
 }
 
@@ -347,7 +352,7 @@ static esp_err_t start_camera_sources(void)
             .width = CAMERA_SOURCE_USB_WIDTH,
             .height = CAMERA_SOURCE_USB_HEIGHT,
             .target_pixel_format = V4L2_PIX_FMT_JPEG,
-            .target_frame_rate = 60,
+            .target_frame_rate = USB_CAPTURE_TARGET_FPS,
             .jpeg_quality = USB_JPEG_QUALITY,
             .frame_cb = camera_frame_cb,
         },
@@ -362,7 +367,7 @@ static esp_err_t start_camera_sources(void)
             .width = CAMERA_SOURCE_USB_WIDTH,
             .height = CAMERA_SOURCE_USB_HEIGHT,
             .target_pixel_format = V4L2_PIX_FMT_JPEG,
-            .target_frame_rate = 60,
+            .target_frame_rate = USB_CAPTURE_TARGET_FPS,
             .jpeg_quality = USB_JPEG_QUALITY,
             .frame_cb = camera_frame_cb,
         },
@@ -421,7 +426,7 @@ static void usb_dual_retry_task(void *arg)
             .width = CAMERA_SOURCE_USB_WIDTH,
             .height = CAMERA_SOURCE_USB_HEIGHT,
             .target_pixel_format = V4L2_PIX_FMT_JPEG,
-            .target_frame_rate = 60,
+            .target_frame_rate = USB_CAPTURE_TARGET_FPS,
             .jpeg_quality = USB_JPEG_QUALITY,
             .frame_cb = camera_frame_cb,
         },
@@ -436,7 +441,7 @@ static void usb_dual_retry_task(void *arg)
             .width = CAMERA_SOURCE_USB_WIDTH,
             .height = CAMERA_SOURCE_USB_HEIGHT,
             .target_pixel_format = V4L2_PIX_FMT_JPEG,
-            .target_frame_rate = 60,
+            .target_frame_rate = USB_CAPTURE_TARGET_FPS,
             .jpeg_quality = USB_JPEG_QUALITY,
             .frame_cb = camera_frame_cb,
         },
@@ -451,7 +456,15 @@ static void usb_dual_retry_task(void *arg)
             camera_source_t *old_sources[2] = {NULL, NULL};
             for (int i = 0; i < usb_count; i++) {
                 int camera_id = usb_configs[i].camera_id;
-                if (!camera_source_is_active(s_sources[camera_id])) {
+                uint64_t frame_age_ms = camera_source_last_frame_age_ms(
+                    s_sources[camera_id]
+                );
+                if (!camera_source_is_active(s_sources[camera_id]) ||
+                        frame_age_ms > USB_FRAME_STALE_MS) {
+                    ESP_LOGW(TAG, "cam%d unhealthy: active=%d, last valid frame age=%" PRIu64 "ms",
+                             camera_id,
+                             camera_source_is_active(s_sources[camera_id]),
+                             frame_age_ms);
                     all_active = false;
                 }
             }
@@ -584,6 +597,7 @@ void app_main(void)
     char ws_url[64] = {0};
     snprintf(ws_url, sizeof(ws_url), "ws://%s:8765", pc_ip);
     ESP_ERROR_CHECK(ws_streamer_start(ws_url));
+    ESP_ERROR_CHECK(tcp_streamer_start(pc_ip));
     ESP_ERROR_CHECK(dht11_sensor_start());
     ESP_ERROR_CHECK(start_camera_sources());
 #if CONFIG_EXAMPLE_USB_CSI_NETWORK_VALIDATION_MODE || \
@@ -633,6 +647,9 @@ void app_main(void)
             }
 
             ESP_ERROR_CHECK(ws_streamer_start(ws_url[0] ? ws_url : NULL));
+            if (pc_ip[0] != '\0') {
+                ESP_ERROR_CHECK(tcp_streamer_start(pc_ip));
+            }
             ESP_ERROR_CHECK(dht11_sensor_start());
             ESP_ERROR_CHECK(start_camera_sources());
             ESP_ERROR_CHECK(http_server_init());
