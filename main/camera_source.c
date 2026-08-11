@@ -33,8 +33,8 @@
 #define JPEG_MIN_SIZE           16
 #define USB_OPEN_RETRIES        20
 #define USB_OPEN_RETRY_DELAY_MS 2000
-#define USB_WS_SEND_INTERVAL_MS 50
-#define CSI_WS_SEND_INTERVAL_MS 66
+#define USB_STREAM_SEND_INTERVAL_MS 66
+#define CSI_STREAM_SEND_INTERVAL_MS 66
 #define CAMERA_PROCESSING_CORE  0
 #if CONFIG_EXAMPLE_USB_MINIMAL_VALIDATION_MODE || CONFIG_EXAMPLE_USB_NETWORK_VALIDATION_MODE
 #define DROP_LOG_INTERVAL_MS    5000
@@ -44,6 +44,7 @@
 #define USB_DQBUF_TIMEOUT_MS    1000
 #define USB_DQBUF_FAILURE_LIMIT 10
 #define CAPTURE_STATS_WINDOW_MS 5000
+#define CSI_AE_TARGET_LEVEL     60
 
 struct camera_source {
     camera_source_config_t config;
@@ -283,6 +284,7 @@ static esp_err_t configure_format(camera_source_t *source)
     if (source->config.target_frame_rate) {
         struct v4l2_streamparm sparm = {
             .type = V4L2_BUF_TYPE_VIDEO_CAPTURE,
+            .parm.capture.capability = V4L2_CAP_TIMEPERFRAME,
         };
         sparm.parm.capture.timeperframe.numerator = 1;
         sparm.parm.capture.timeperframe.denominator = source->config.target_frame_rate;
@@ -341,9 +343,64 @@ static esp_err_t configure_format(camera_source_t *source)
     return ESP_OK;
 }
 
+static esp_err_t configure_csi_exposure(camera_source_t *source)
+{
+    if (source->config.kind != CAMERA_SOURCE_KIND_CSI) {
+        return ESP_OK;
+    }
+
+    struct v4l2_query_ext_ctrl qctrl = {
+        .id = V4L2_CID_EXPOSURE,
+    };
+    ESP_RETURN_ON_FALSE(ioctl(source->fd, VIDIOC_QUERY_EXT_CTRL, &qctrl) == 0,
+                        ESP_ERR_NOT_SUPPORTED, TAG,
+                        "cam%d: exposure target control is unavailable",
+                        source->config.camera_id);
+
+    int64_t target = CSI_AE_TARGET_LEVEL;
+    target = MAX(target, qctrl.minimum);
+    target = MIN(target, qctrl.maximum);
+    if (qctrl.step > 1) {
+        target = qctrl.minimum +
+                 ((target - qctrl.minimum) / (int64_t)qctrl.step) * (int64_t)qctrl.step;
+    }
+
+    struct v4l2_ext_control control = {
+        .id = V4L2_CID_EXPOSURE,
+        .value = (int32_t)target,
+    };
+    struct v4l2_ext_controls controls = {
+        .ctrl_class = V4L2_CID_CAMERA_CLASS,
+        .count = 1,
+        .controls = &control,
+    };
+    ESP_RETURN_ON_FALSE(ioctl(source->fd, VIDIOC_S_EXT_CTRLS, &controls) == 0,
+                        ESP_FAIL, TAG, "cam%d: failed to lower exposure target",
+                        source->config.camera_id);
+
+    ESP_LOGI(TAG, "cam%d: AE target set to %" PRId32 " (default=%" PRId64
+             ", range=%" PRId64 "..%" PRId64 ")",
+             source->config.camera_id, control.value, qctrl.default_value,
+             qctrl.minimum, qctrl.maximum);
+    return ESP_OK;
+}
+
 static esp_err_t setup_buffers(camera_source_t *source)
 {
     uint32_t requested_count = get_buffer_count(source);
+    struct v4l2_format current_format = {
+        .type = V4L2_BUF_TYPE_VIDEO_CAPTURE,
+    };
+    if (ioctl(source->fd, VIDIOC_G_FMT, &current_format) == 0) {
+        ESP_LOGI(TAG, "cam%d: requesting %" PRIu32 " %s buffers, %" PRIu32
+                 " bytes each; PSRAM free=%u largest=%u",
+                 source->config.camera_id,
+                 requested_count,
+                 source->config.kind == CAMERA_SOURCE_KIND_CSI ? "CSI" : "USB",
+                 current_format.fmt.pix.sizeimage,
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+    }
     struct v4l2_requestbuffers req = {
         .count = requested_count,
         .type = V4L2_BUF_TYPE_VIDEO_CAPTURE,
@@ -458,7 +515,7 @@ static void capture_task(void *arg)
     uint32_t captured_frames = 0;
     uint32_t dqbuf_failures = 0;
     const uint32_t send_interval_ms = source->config.kind == CAMERA_SOURCE_KIND_CSI ?
-                                      CSI_WS_SEND_INTERVAL_MS : USB_WS_SEND_INTERVAL_MS;
+                                      CSI_STREAM_SEND_INTERVAL_MS : USB_STREAM_SEND_INTERVAL_MS;
 
     while (!__atomic_load_n(&source->stop_requested, __ATOMIC_ACQUIRE)) {
         struct v4l2_buffer buf = {
@@ -651,6 +708,13 @@ esp_err_t camera_source_create(const camera_source_config_t *config, camera_sour
                       "cam%d: open %s failed", source->config.camera_id, source->config.dev_name);
 
     ESP_GOTO_ON_ERROR(configure_format(source), fail, TAG, "cam%d: format setup failed", source->config.camera_id);
+    if (source->config.kind == CAMERA_SOURCE_KIND_CSI) {
+        esp_err_t exposure_ret = configure_csi_exposure(source);
+        if (exposure_ret != ESP_OK) {
+            ESP_LOGW(TAG, "cam%d: continuing with sensor default exposure: %s",
+                     source->config.camera_id, esp_err_to_name(exposure_ret));
+        }
+    }
     ESP_GOTO_ON_ERROR(setup_buffers(source), fail, TAG, "cam%d: buffer setup failed", source->config.camera_id);
     ESP_GOTO_ON_ERROR(setup_encoder(source), fail, TAG, "cam%d: encoder setup failed", source->config.camera_id);
 

@@ -17,6 +17,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
+#include "driver/i2c_master.h"
 #include "esp_lcd_jd9365_10_1.h"
 #include "i2c_bus.h"
 
@@ -61,6 +62,38 @@ static esp_err_t panel_jd9365_mirror(esp_lcd_panel_t *panel, bool mirror_x, bool
 static esp_err_t panel_jd9365_swap_xy(esp_lcd_panel_t *panel, bool swap_axes);
 static esp_err_t panel_jd9365_set_gap(esp_lcd_panel_t *panel, int x_gap, int y_gap);
 static esp_err_t panel_jd9365_disp_on_off(esp_lcd_panel_t *panel, bool on_off);
+
+static esp_err_t configure_io_expander(i2c_master_bus_handle_t bus)
+{
+    i2c_device_config_t device_config = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = 0x45,
+        .scl_speed_hz = 100000,
+    };
+    i2c_master_dev_handle_t device = NULL;
+    ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(bus, &device_config, &device),
+                        TAG, "add board IO expander");
+
+    const uint8_t writes[][2] = {
+        {0x95, 0x11},
+        {0x95, 0x17},
+        {0x96, 0x00},
+    };
+    esp_err_t ret = ESP_OK;
+    for (size_t i = 0; i < sizeof(writes) / sizeof(writes[0]); ++i) {
+        ret = i2c_master_transmit(device, writes[i], sizeof(writes[i]), 200);
+        if (ret != ESP_OK) {
+            goto cleanup;
+        }
+    }
+    vTaskDelay(pdMS_TO_TICKS(100));
+    const uint8_t enable_outputs[] = {0x96, 0xFF};
+    ret = i2c_master_transmit(device, enable_outputs, sizeof(enable_outputs), 200);
+
+cleanup:
+    i2c_master_bus_rm_device(device);
+    return ret;
+}
 
 esp_err_t esp_lcd_new_panel_jd9365(const esp_lcd_panel_io_handle_t io, const esp_lcd_panel_dev_config_t *panel_dev_config,
                                    esp_lcd_panel_handle_t *ret_panel)
@@ -121,30 +154,33 @@ esp_err_t esp_lcd_new_panel_jd9365(const esp_lcd_panel_io_handle_t io, const esp
     jd9365->reset_gpio_num = panel_dev_config->reset_gpio_num;
     jd9365->flags.reset_level = panel_dev_config->flags.reset_active_high;
 
-    i2c_config_t conf = {
-        .mode = I2C_MODE_MASTER,
-        .sda_io_num = 7,
-        .sda_pullup_en = GPIO_PULLUP_ENABLE,
-        .scl_io_num = 8,
-        .scl_pullup_en = GPIO_PULLUP_ENABLE,
-        .master.clk_speed = 100000,
-    };
-
-    i2c_bus_handle_t i2c0_bus = i2c_bus_create(I2C_NUM_1, &conf);
-    i2c_bus_device_handle_t i2c0_device1 = i2c_bus_device_create(i2c0_bus, 0x45, 0);
-
-    uint8_t data = 0x11;
-    i2c_bus_write_bytes(i2c0_device1, 0x95, 1, &data);
-    data = 0x17;
-    i2c_bus_write_bytes(i2c0_device1, 0x95, 1, &data);
-    data = 0x00;
-    i2c_bus_write_bytes(i2c0_device1, 0x96, 1, &data);
-    vTaskDelay(pdMS_TO_TICKS(100));
-    data = 0xFF;
-    i2c_bus_write_bytes(i2c0_device1, 0x96, 1, &data);
-
-    i2c_bus_device_delete(&i2c0_device1);
-    // i2c_bus_delete(&i2c0_bus);
+    if (vendor_config->io_expander_bus) {
+        ESP_GOTO_ON_ERROR(configure_io_expander(vendor_config->io_expander_bus), err,
+                          TAG, "configure board IO expander");
+    } else {
+        i2c_config_t conf = {
+            .mode = I2C_MODE_MASTER,
+            .sda_io_num = 7,
+            .sda_pullup_en = GPIO_PULLUP_ENABLE,
+            .scl_io_num = 8,
+            .scl_pullup_en = GPIO_PULLUP_ENABLE,
+            .master.clk_speed = 100000,
+        };
+        i2c_bus_handle_t i2c0_bus = i2c_bus_create(I2C_NUM_1, &conf);
+        ESP_GOTO_ON_FALSE(i2c0_bus, ESP_FAIL, err, TAG, "create board IO expander bus");
+        i2c_bus_device_handle_t i2c0_device1 = i2c_bus_device_create(i2c0_bus, 0x45, 0);
+        ESP_GOTO_ON_FALSE(i2c0_device1, ESP_FAIL, err, TAG, "create board IO expander device");
+        uint8_t data = 0x11;
+        i2c_bus_write_bytes(i2c0_device1, 0x95, 1, &data);
+        data = 0x17;
+        i2c_bus_write_bytes(i2c0_device1, 0x95, 1, &data);
+        data = 0x00;
+        i2c_bus_write_bytes(i2c0_device1, 0x96, 1, &data);
+        vTaskDelay(pdMS_TO_TICKS(100));
+        data = 0xFF;
+        i2c_bus_write_bytes(i2c0_device1, 0x96, 1, &data);
+        i2c_bus_device_delete(&i2c0_device1);
+    }
 
     vTaskDelay(pdMS_TO_TICKS(1000));
 

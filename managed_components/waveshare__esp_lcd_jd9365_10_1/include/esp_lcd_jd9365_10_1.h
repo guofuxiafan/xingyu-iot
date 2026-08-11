@@ -13,6 +13,7 @@
 #include "esp_lcd_panel_vendor.h"
 #include "esp_lcd_mipi_dsi.h"
 #include "esp_idf_version.h"
+#include "driver/i2c_master.h"
 
 #ifndef WAVESHARE_LCD_DPI_CONFIG_COLOR_FORMAT
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
@@ -60,6 +61,7 @@ typedef struct {
                                                      *   Please refer to `vendor_specific_init_default` in source file.
                                                      */
     uint16_t init_cmds_size;                        /*<! Number of commands in above array */
+    i2c_master_bus_handle_t io_expander_bus;        /*!< Optional shared bus for the board IO expander at 0x45 */
     struct {
         esp_lcd_dsi_bus_handle_t dsi_bus;               /*!< MIPI-DSI bus configuration */
         const esp_lcd_dpi_panel_config_t *dpi_config;   /*!< MIPI-DPI panel configuration */

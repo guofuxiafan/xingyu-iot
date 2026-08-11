@@ -12,7 +12,7 @@ menu "Example Configuration"
     config EXAMPLE_VOICE_OUTPUT_VOLUME
         int "Speaker volume (%)"
         depends on EXAMPLE_VOICE_OUTPUT_ENABLE
-        default 65
+        default 100
         range 0 100
 
     config EXAMPLE_VOICE_OUTPUT_SPEED

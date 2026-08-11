@@ -43,7 +43,8 @@
 #define EXAMPLE_MDNS_INSTANCE  CONFIG_EXAMPLE_MDNS_INSTANCE
 #define EXAMPLE_MDNS_HOST_NAME CONFIG_EXAMPLE_MDNS_HOST_NAME
 #define CSI_JPEG_QUALITY       CONFIG_EXAMPLE_JPEG_COMPRESSION_QUALITY
-#define USB_JPEG_QUALITY       45
+#define CSI_CAPTURE_TARGET_FPS 15
+#define USB_JPEG_QUALITY       35
 #define USB_CAPTURE_TARGET_FPS 60
 #define USB_FRAME_STALE_MS     5000
 
@@ -83,6 +84,16 @@ static void start_fitness_ui(void)
         ESP_LOGW(TAG, "Fitness UI unavailable; camera and voice continue: %s",
                  esp_err_to_name(ret));
     }
+}
+
+static void initialize_local_hardware(void)
+{
+    ESP_ERROR_CHECK(example_video_i2c_bus_init());
+    /* The display driver configures the board IO expander which powers/releases
+     * peripherals on the shared GPIO7/GPIO8 bus. Do this before camera probe. */
+    start_fitness_ui();
+    ESP_ERROR_CHECK(example_video_init());
+    start_voice_output();
 }
 
 static void memory_diagnostics_task(void *arg)
@@ -340,7 +351,11 @@ static esp_err_t start_camera_sources(void)
             .dev_name = ESP_VIDEO_MIPI_CSI_DEVICE_NAME,
             .width = CAMERA_SOURCE_CSI_WIDTH,
             .height = CAMERA_SOURCE_CSI_HEIGHT,
-            .jpeg_quality = CSI_JPEG_QUALITY,           
+            // CSI/ISP cannot emit JPEG directly. Capture RGB565 and let
+            // camera_source's hardware encoder produce protocol JPEG frames.
+            .target_pixel_format = V4L2_PIX_FMT_RGB565,
+            .target_frame_rate = CSI_CAPTURE_TARGET_FPS,
+            .jpeg_quality = CSI_JPEG_QUALITY,
             .frame_cb = camera_frame_cb,
         },
 #endif
@@ -545,9 +560,7 @@ void app_main(void)
 {
 #if CONFIG_EXAMPLE_USB_MINIMAL_VALIDATION_MODE
     ESP_LOGW(TAG, "USB minimal validation mode: CSI, Wi-Fi, WebSocket and HTTP are disabled");
-    ESP_ERROR_CHECK(example_video_init());
-    start_fitness_ui();
-    start_voice_output();
+    initialize_local_hardware();
     ESP_ERROR_CHECK(start_camera_sources());
     ESP_LOGI(TAG, "USB minimal validation started; connect one camera directly to the USB root port");
     return;
@@ -568,10 +581,7 @@ void app_main(void)
         ESP_ERROR_CHECK(nvs_flash_init());
     }
 
-    ESP_ERROR_CHECK(example_video_init());
-
-    start_fitness_ui();
-    start_voice_output();
+    initialize_local_hardware();
 
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
@@ -621,9 +631,7 @@ void app_main(void)
         ESP_ERROR_CHECK(nvs_flash_init());
     }
 
-    ESP_ERROR_CHECK(example_video_init());
-    start_fitness_ui();
-    start_voice_output();
+    initialize_local_hardware();
 
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());

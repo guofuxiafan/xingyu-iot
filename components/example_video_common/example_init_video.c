@@ -213,6 +213,18 @@ static esp_cam_sensor_xclk_handle_t s_xclk_handle;
 static bool s_is_init = false;
 static const char *TAG = "example_init_video";
 
+esp_err_t example_video_i2c_bus_init(void)
+{
+#if CONFIG_EXAMPLE_SCCB_I2C_INIT_BY_APP
+    if (s_i2cbus_handle) {
+        return ESP_OK;
+    }
+    return i2c_new_master_bus(&s_bus_config, &s_i2cbus_handle);
+#else
+    return ESP_OK;
+#endif
+}
+
 /**
  * @brief Initialize the video system
  *
@@ -229,7 +241,7 @@ esp_err_t example_video_init(void)
     const esp_video_init_config_t *cam_config_ptr = &s_cam_config;
 
 #if CONFIG_EXAMPLE_SCCB_I2C_INIT_BY_APP
-    ESP_RETURN_ON_ERROR(i2c_new_master_bus(&s_bus_config, &s_i2cbus_handle), TAG, "failed to initialize i2c bus");
+    ESP_RETURN_ON_ERROR(example_video_i2c_bus_init(), TAG, "failed to initialize i2c bus");
 
 #if EXAMPLE_ENABLE_MIPI_CSI_CAM_SENSOR
     esp_video_init_csi_config_t csi_config = s_csi_config;
@@ -339,8 +351,8 @@ failed_1:
 failed_0:
 #endif
 #if CONFIG_EXAMPLE_SCCB_I2C_INIT_BY_APP
-    i2c_del_master_bus(s_i2cbus_handle);
-    s_i2cbus_handle = NULL;
+    /* Keep the shared bus alive when video probing fails. The display power
+     * controller and audio codec are independent devices on this same bus. */
 #endif
     return ret;
 }
@@ -348,7 +360,7 @@ failed_0:
 i2c_master_bus_handle_t example_video_get_i2c_bus(void)
 {
 #if CONFIG_EXAMPLE_SCCB_I2C_INIT_BY_APP
-    return s_is_init ? s_i2cbus_handle : NULL;
+    return s_i2cbus_handle;
 #else
     return NULL;
 #endif

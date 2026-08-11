@@ -188,6 +188,16 @@ typedef struct example_encoder_config {
 } example_encoder_config_t;
 
 /**
+ * @brief Initialize the shared SCCB/I2C bus without probing the camera.
+ *
+ * This allows board power/IO expanders and other devices on the same physical
+ * bus to be initialized before the camera sensor is probed.
+ *
+ * @return ESP_OK on success or other value on failure
+ */
+esp_err_t example_video_i2c_bus_init(void);
+
+/**
  * @brief Initialize the video system
  *
  * @return ESP_OK on success or other value on failure
@@ -195,7 +205,7 @@ typedef struct example_encoder_config {
 esp_err_t example_video_init(void);
 
 /**
- * @brief Get the shared SCCB/I2C bus created by example_video_init().
+ * @brief Get the shared SCCB/I2C bus.
  *
  * @return I2C bus handle, or NULL when the shared bus is unavailable.
  */

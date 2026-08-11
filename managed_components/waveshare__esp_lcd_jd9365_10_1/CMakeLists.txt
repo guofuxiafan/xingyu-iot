@@ -1,5 +1,5 @@
 if("${IDF_VERSION_MAJOR}.${IDF_VERSION_MINOR}" VERSION_GREATER_EQUAL "5.5")
-    set(PRIV_REQ esp_driver_gpio)
+    set(PRIV_REQ esp_driver_gpio esp_driver_i2c)
 else()
     set(PRIV_REQ driver)
 endif()

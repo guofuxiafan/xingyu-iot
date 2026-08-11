@@ -19,6 +19,7 @@
 #include "esp_timer.h"
 #include "esp_lvgl_port.h"
 #include "esp_lvgl_port_disp.h"
+#include "example_video_common.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "lvgl.h"
@@ -148,6 +149,7 @@ static lv_obj_t *create_label(lv_obj_t *parent, const char *text, int x, int y,
     lv_obj_set_width(label, width);
     lv_obj_set_style_text_color(label, color, 0);
     lv_obj_set_style_text_font(label, &fitness_ui_font, 0);
+    lv_obj_set_style_text_line_space(label, 5, 0);
     return label;
 }
 
@@ -379,9 +381,9 @@ static void build_dashboard(void)
     lv_obj_set_style_bg_color(screen, COLOR_BACKGROUND, 0);
     lv_obj_clear_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
 
-    lv_obj_t *header = create_card(screen, 32, 28, 1216, 96);
+    lv_obj_t *header = create_card(screen, 32, 20, 1216, 84);
     lv_obj_t *badge = lv_obj_create(header);
-    lv_obj_set_pos(badge, 22, 18);
+    lv_obj_set_pos(badge, 16, 12);
     lv_obj_set_size(badge, 60, 60);
     lv_obj_set_style_radius(badge, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(badge, COLOR_ORANGE, 0);
@@ -389,64 +391,81 @@ static void build_dashboard(void)
     lv_obj_set_style_bg_grad_dir(badge, LV_GRAD_DIR_HOR, 0);
     lv_obj_set_style_border_width(badge, 0, 0);
     lv_obj_clear_flag(badge, LV_OBJ_FLAG_SCROLLABLE);
-    create_label(badge, "AI", 16, 20, 36, COLOR_CARD);
-    create_label(header, "AI 健身教练", 102, 23, 260, COLOR_TEXT);
-    s_widgets.connection_label = create_label(header, "● 等待联网", 102, 54, 220, COLOR_MUTED);
-    s_widgets.sleep_policy_label = create_label(header, "SLEEP: 5 MIN", 560, 39, 160, COLOR_ORANGE);
-    s_widgets.receipt_label = create_label(header, "接收状态：等待 AI 教练", 760, 39, 360, COLOR_MUTED);
+    lv_obj_t *ai_badge = create_label(badge, "AI", 0, 0, 60, COLOR_CARD);
+    lv_obj_set_style_text_align(ai_badge, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_center(ai_badge);
+    create_label(header, "AI 健身教练", 92, 12, 280, COLOR_TEXT);
+    s_widgets.connection_label = create_label(header, "● 等待联网", 92, 45, 240, COLOR_MUTED);
+    s_widgets.sleep_policy_label = create_label(header, "SLEEP: 5 MIN", 590, 29, 190, COLOR_ORANGE);
+    s_widgets.receipt_label = create_label(header, "接收状态：等待 AI 教练", 800, 29, 390, COLOR_MUTED);
 
-    lv_obj_t *identity_card = create_card(screen, 32, 150, 260, 505);
-    create_label(identity_card, "你的专属", 28, 30, 160, COLOR_MUTED);
+    lv_obj_t *identity_card = create_card(screen, 32, 124, 220, 550);
+    lv_obj_t *identity_title = create_label(identity_card, "你的专属", 20, 22, 180, COLOR_MUTED);
+    lv_obj_set_style_text_align(identity_title, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_t *coach = lv_obj_create(identity_card);
-    lv_obj_set_pos(coach, 40, 82);
-    lv_obj_set_size(coach, 180, 180);
+    lv_obj_set_pos(coach, 30, 80);
+    lv_obj_set_size(coach, 160, 160);
     lv_obj_set_style_radius(coach, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(coach, COLOR_ORANGE, 0);
     lv_obj_set_style_bg_grad_color(coach, COLOR_RED, 0);
     lv_obj_set_style_bg_grad_dir(coach, LV_GRAD_DIR_VER, 0);
     lv_obj_set_style_border_width(coach, 0, 0);
     lv_obj_clear_flag(coach, LV_OBJ_FLAG_SCROLLABLE);
-    create_label(coach, "AI", 62, 54, 70, COLOR_CARD);
-    create_label(identity_card, "AI 教练", 70, 287, 150, COLOR_TEXT);
-    create_label(identity_card, "实时动作建议\n陪你完成每一次训练", 38, 326, 190, COLOR_MUTED);
+    lv_obj_t *coach_ai = create_label(coach, "AI", 0, 0, 160, COLOR_CARD);
+    lv_obj_set_style_text_align(coach_ai, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_center(coach_ai);
+    lv_obj_t *coach_title = create_label(identity_card, "AI 教练", 20, 266, 180, COLOR_TEXT);
+    lv_obj_set_style_text_align(coach_title, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_t *coach_description = create_label(identity_card,
+                                                "实时动作建议\n陪你完成每一次训练",
+                                                16, 308, 188, COLOR_MUTED);
+    lv_obj_set_style_text_align(coach_description, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_t *pill = lv_obj_create(identity_card);
-    lv_obj_set_pos(pill, 31, 408);
-    lv_obj_set_size(pill, 198, 56);
+    lv_obj_set_pos(pill, 16, 458);
+    lv_obj_set_size(pill, 188, 60);
     lv_obj_set_style_radius(pill, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(pill, COLOR_PILL, 0);
     lv_obj_set_style_border_width(pill, 0, 0);
     lv_obj_clear_flag(pill, LV_OBJ_FLAG_SCROLLABLE);
-    create_label(pill, "语音建议同步显示", 30, 18, 150, COLOR_ORANGE);
+    lv_obj_t *voice_sync = create_label(pill, "语音建议同步显示", 0, 0, 188, COLOR_ORANGE);
+    lv_obj_set_style_text_align(voice_sync, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_center(voice_sync);
 
-    lv_obj_t *suggestion_card = create_card(screen, 316, 150, 560, 505);
-    create_label(suggestion_card, "最新教练建议", 32, 30, 220, COLOR_TEXT);
-    s_widgets.suggestion_label = create_label(suggestion_card, "等待 AI 教练的第一条建议…", 32, 92, 496, COLOR_TEXT);
+    lv_obj_t *suggestion_card = create_card(screen, 272, 124, 500, 550);
+    create_label(suggestion_card, "最新教练建议", 24, 26, 300, COLOR_TEXT);
+    s_widgets.suggestion_label = create_label(suggestion_card,
+                                               "等待 AI 教练的第一条建议…",
+                                               24, 84, 452, COLOR_TEXT);
     lv_label_set_long_mode(s_widgets.suggestion_label, LV_LABEL_LONG_WRAP);
-    lv_obj_set_height(s_widgets.suggestion_label, 280);
-    s_widgets.updated_label = create_label(suggestion_card, "更新时间：--:--:--", 32, 440, 260, COLOR_MUTED);
+    lv_obj_set_height(s_widgets.suggestion_label, 340);
+    s_widgets.updated_label = create_label(suggestion_card, "更新时间：--:--:--", 24, 480, 270, COLOR_MUTED);
     lv_obj_t *live_pill = lv_obj_create(suggestion_card);
-    lv_obj_set_pos(live_pill, 358, 431);
-    lv_obj_set_size(live_pill, 168, 42);
+    lv_obj_set_pos(live_pill, 300, 470);
+    lv_obj_set_size(live_pill, 176, 52);
     lv_obj_set_style_radius(live_pill, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(live_pill, COLOR_LIVE_PILL, 0);
     lv_obj_set_style_border_width(live_pill, 0, 0);
     lv_obj_clear_flag(live_pill, LV_OBJ_FLAG_SCROLLABLE);
-    create_label(live_pill, "● 实时教练通道", 18, 13, 130, COLOR_GREEN);
+    lv_obj_t *live_channel = create_label(live_pill, "● 实时教练通道", 0, 0, 176, COLOR_GREEN);
+    lv_obj_set_style_text_align(live_channel, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_center(live_channel);
 
-    lv_obj_t *compensation_card = create_card(screen, 900, 150, 348, 505);
-    create_label(compensation_card, "肌肉代偿", 18, 24, 180, COLOR_TEXT);
-    create_label(compensation_card, "前后视图 · 橙色为当前代偿", 18, 52, 300, COLOR_MUTED);
+    lv_obj_t *compensation_card = create_card(screen, 792, 124, 456, 550);
+    lv_obj_t *compensation_title = create_label(compensation_card,
+                                                 "肌肉代偿", 22, 20, 412, COLOR_TEXT);
+    lv_obj_set_style_text_align(compensation_title, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_t *compensation_hint = create_label(compensation_card,
+                                                "正面 / 背面 · 橙色表示当前代偿",
+                                                22, 54, 412, COLOR_MUTED);
+    lv_obj_set_style_text_align(compensation_hint, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_t *atlas_layer = lv_obj_create(compensation_card);
-    lv_obj_set_pos(atlas_layer, 17, 82);
-    lv_obj_set_size(atlas_layer, 314, 286);
+    lv_obj_set_pos(atlas_layer, 24, 92);
+    lv_obj_set_size(atlas_layer, FITNESS_MUSCLE_REGION_WIDTH,
+                    FITNESS_MUSCLE_REGION_HEIGHT);
     lv_obj_set_style_bg_opa(atlas_layer, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(atlas_layer, 0, 0);
     lv_obj_set_style_pad_all(atlas_layer, 0, 0);
     lv_obj_clear_flag(atlas_layer, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_t *atlas = lv_image_create(atlas_layer);
-    lv_image_set_src(atlas, &fitness_muscle_base);
-    lv_obj_set_pos(atlas, 0, 0);
-
     const size_t canvas_pixel_count =
         FITNESS_MUSCLE_REGION_WIDTH * FITNESS_MUSCLE_REGION_HEIGHT;
     s_muscle_canvas_buffer = heap_caps_calloc(canvas_pixel_count, sizeof(lv_color32_t),
@@ -460,14 +479,20 @@ static void build_dashboard(void)
     } else {
         ESP_LOGW(TAG, "unable to allocate PSRAM muscle highlight canvas");
     }
+    lv_obj_t *atlas = lv_image_create(atlas_layer);
+    lv_image_set_src(atlas, &fitness_muscle_base);
+    lv_obj_set_pos(atlas, 0, 0);
     s_widgets.compensation_label = create_label(compensation_card,
-                                                 "当前未检测到明显代偿", 18, 394, 310, COLOR_MUTED);
+                                                 "当前未检测到明显代偿",
+                                                 22, 430, 412, COLOR_MUTED);
+    lv_obj_set_style_text_align(s_widgets.compensation_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(s_widgets.compensation_label, LV_LABEL_LONG_WRAP);
-    lv_obj_set_height(s_widgets.compensation_label, 72);
+    lv_obj_set_height(s_widgets.compensation_label, 96);
 
-    lv_obj_t *footer = create_card(screen, 32, 680, 1216, 88);
-    s_widgets.workout_label = create_label(footer, "当前课程：未开始", 30, 26, 680, COLOR_TEXT);
-    s_widgets.start_label = create_label(footer, "开始运动（触摸接口预留）", 850, 26, 300, COLOR_MUTED);
+    lv_obj_t *footer = create_card(screen, 32, 696, 1216, 76);
+    s_widgets.workout_label = create_label(footer, "当前课程：未开始", 24, 22, 780, COLOR_TEXT);
+    s_widgets.start_label = create_label(footer, "开始运动（触摸接口预留）", 840, 22, 350, COLOR_MUTED);
+    lv_obj_set_style_text_align(s_widgets.start_label, LV_TEXT_ALIGN_CENTER, 0);
 }
 
 static esp_err_t initialize_display(void)
@@ -502,6 +527,7 @@ static esp_err_t initialize_display(void)
     esp_lcd_dpi_panel_config_t dpi_config =
         JD9365_800_1280_PANEL_60HZ_DPI_CONFIG(LCD_COLOR_PIXEL_FORMAT_RGB888);
     jd9365_vendor_config_t vendor_config = {
+        .io_expander_bus = example_video_get_i2c_bus(),
         .flags.use_mipi_interface = 1,
         .mipi_config = {
             .lane_num = 2,

@@ -16,11 +16,13 @@
 #include "lwip/inet.h"
 #include "lwip/sockets.h"
 
-#define TCP_STREAMER_CAMERA_COUNT 3
+#define TCP_STREAMER_CAMERA_COUNT 2
 #define TCP_STREAMER_BASE_PORT 8766
 #define TCP_STREAMER_POOL_NODES 2
-#define TCP_STREAMER_PROCESSING_CORE 0
-#define TCP_STREAMER_TASK_PRIORITY 7
+#define TCP_STREAMER_CSI_CORE 0
+#define TCP_STREAMER_USB_CORE 1
+#define TCP_STREAMER_CSI_TASK_PRIORITY 7
+#define TCP_STREAMER_USB_TASK_PRIORITY 10
 #define TCP_STREAMER_RECONNECT_MS 1000
 #define TCP_STREAMER_SEND_TIMEOUT_MS 5000
 #define TCP_STREAMER_KEEPALIVE_IDLE 5
@@ -91,10 +93,12 @@ static esp_err_t connect_socket(tcp_camera_context_t *camera)
         .tv_usec = (TCP_STREAMER_SEND_TIMEOUT_MS % 1000) * 1000,
     };
     int enabled = 1;
+    int no_delay = 1;
     int keep_idle = TCP_STREAMER_KEEPALIVE_IDLE;
     int keep_interval = TCP_STREAMER_KEEPALIVE_INTERVAL;
     int keep_count = TCP_STREAMER_KEEPALIVE_COUNT;
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &no_delay, sizeof(no_delay));
     setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &enabled, sizeof(enabled));
     setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &keep_idle, sizeof(keep_idle));
     setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &keep_interval, sizeof(keep_interval));
@@ -251,9 +255,15 @@ esp_err_t tcp_streamer_start(const char *host)
                                 "cam%d frame buffer allocation failed", camera_id);
         }
 
+        const BaseType_t processing_core = camera_id == 0 ?
+                                           TCP_STREAMER_CSI_CORE :
+                                           TCP_STREAMER_USB_CORE;
+        const UBaseType_t task_priority = camera_id == 0 ?
+                                          TCP_STREAMER_CSI_TASK_PRIORITY :
+                                          TCP_STREAMER_USB_TASK_PRIORITY;
         BaseType_t ok = xTaskCreatePinnedToCore(tcp_send_task, "tcp_send", 4096,
-                                                camera, TCP_STREAMER_TASK_PRIORITY,
-                                                &camera->task, TCP_STREAMER_PROCESSING_CORE);
+                                                camera, task_priority,
+                                                &camera->task, processing_core);
         ESP_RETURN_ON_FALSE(ok == pdPASS, ESP_ERR_NO_MEM, TAG,
                             "cam%d send task creation failed", camera_id);
     }

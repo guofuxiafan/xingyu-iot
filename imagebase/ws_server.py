@@ -15,20 +15,27 @@ import websockets
 
 WS_PORT = 8765
 HTTP_PORT = 8081
+TCP_BASE_PORT = 8766
+TCP_CAMERA_COUNT = 2
 MAX_FRAMES = 600
+SAVE_QUEUE_SIZE = 12
+CLIENT_DRAIN_TIMEOUT_SECONDS = 2
+IMAGE_HEADER = struct.Struct("!4sBBBBIQIHHI")
+IMAGE_MAGIC = b"XIMG"
+IMAGE_VERSION = 1
+IMAGE_TYPE_JPEG = 1
+MAX_JPEG_SIZE = 900 * 1024
 
 # Fixed routing:
-# cam0 = CSI, cam1 = USB (direct Type-A1 or HUB), cam2 = second HUB USB.
+# cam0 = CSI, cam1 = USB (direct Type-A1 or HUB).
 FRAMES_DIRS = {
     0: Path(r"D:\WHR\program\iot\camera\imagebase\ws_frames_m"),
     1: Path(r"D:\WHR\program\iot\camera\imagebase\ws_frames_l"),
-    2: Path(r"D:\WHR\program\iot\camera\imagebase\ws_frames_r"),
 }
 
 STREAM_ROUTES = {
     "/stream_m": 0,
     "/stream_l": 1,
-    "/stream_r": 2,
 }
 
 for frames_dir in FRAMES_DIRS.values():
@@ -36,11 +43,15 @@ for frames_dir in FRAMES_DIRS.values():
 
 latest_frames: dict[int, bytes] = {}
 latest_frame_infos: dict[int, dict] = {}
-frame_counters: dict[int, int] = {0: 0, 1: 0, 2: 0}
-frame_queues: dict[int, asyncio.Queue] = {i: asyncio.Queue(maxsize=2) for i in range(3)}
-save_enabled: dict[int, bool] = {0: False, 1: False, 2: False}
+frame_counters: dict[int, int] = {0: 0, 1: 0}
+save_enabled: dict[int, bool] = {0: False, 1: False}
+save_queues: dict[int, asyncio.Queue] = {
+    i: asyncio.Queue(maxsize=SAVE_QUEUE_SIZE) for i in range(TCP_CAMERA_COUNT)
+}
+save_drop_counters: dict[int, int] = {i: 0 for i in range(TCP_CAMERA_COUNT)}
 
 active_ws_connections: dict[str, websockets.WebSocketServerProtocol] = {}
+active_tcp_writers: dict[int, asyncio.StreamWriter] = {}
 latest_dht11: dict | None = None
 
 
@@ -85,7 +96,6 @@ def record_dht11_message(message: str, client_ip: str) -> bool:
         "received_at_epoch": time.time(),
         "client_ip": client_ip,
     }
-    print(f"[WS] DHT11: {temperature}C, {humidity}% from {client_ip}")
     return True
 
 
@@ -194,6 +204,41 @@ def cleanup_old_frames(camera_id: int) -> None:
         print(f"[cleanup] cam{camera_id} deleted {deleted} old frames")
 
 
+def enqueue_frame_save(timestamp_ms: int, camera_id: int, jpeg_data: bytes) -> None:
+    """Queue disk work without blocking the camera TCP receive loop."""
+    queue = save_queues.get(camera_id)
+    if not queue:
+        return
+    if queue.full():
+        queue.get_nowait()
+        queue.task_done()
+        save_drop_counters[camera_id] += 1
+        if save_drop_counters[camera_id] % 100 == 1:
+            print(f"[save] cam{camera_id} dropped "
+                  f"{save_drop_counters[camera_id]} pending frame(s)")
+    queue.put_nowait((timestamp_ms, jpeg_data))
+
+
+async def save_worker(camera_id: int) -> None:
+    """Serialize disk writes on a worker so preview reception stays non-blocking."""
+    queue = save_queues[camera_id]
+    while True:
+        timestamp_ms, jpeg_data = await queue.get()
+        try:
+            if not save_enabled.get(camera_id, False):
+                continue
+            filepath = await asyncio.to_thread(
+                save_frame, timestamp_ms, camera_id, jpeg_data
+            )
+            info = latest_frame_infos.get(camera_id)
+            if info and info.get("timestamp_ms") == timestamp_ms:
+                info["filepath"] = str(filepath)
+        except Exception as exc:
+            print(f"[save] cam{camera_id} error: {exc}")
+        finally:
+            queue.task_done()
+
+
 async def send_voice_to_esp32(text: str, compensation=None) -> bool:
     if not active_ws_connections:
         return False
@@ -212,17 +257,25 @@ async def send_voice_to_esp32(text: str, compensation=None) -> bool:
             websockets.exceptions.ConnectionClosedOK,
             websockets.exceptions.ConnectionClosedError,
         ):
-            disconnected.append(client_ip)
-    for ip in disconnected:
-        active_ws_connections.pop(ip, None)
+            disconnected.append((client_ip, ws))
+    for ip, disconnected_ws in disconnected:
+        if active_ws_connections.get(ip) is disconnected_ws:
+            active_ws_connections.pop(ip, None)
     return sent_count > 0
 
 
 async def websocket_handler(websocket):
-    """Receive ESP32-P4 frames and route them by camera id."""
+    """Maintain the low-bandwidth ESP32 control and voice connection."""
     client_ip = websocket.remote_address[0] if websocket.remote_address else "unknown"
     print(f"[WS] Client connected from {client_ip}")
+    previous = active_ws_connections.get(client_ip)
     active_ws_connections[client_ip] = websocket
+    if previous is not None and previous is not websocket:
+        print(f"[WS] Replacing stale control connection from {client_ip}")
+        try:
+            await previous.close()
+        except Exception:
+            pass
 
     try:
         async for message in websocket:
@@ -234,10 +287,11 @@ async def websocket_handler(websocket):
 
             try:
                 timestamp_ms, camera_id, jpeg_data = parse_frame(message)
-                if save_enabled.get(camera_id, True):
-                    filepath = save_frame(timestamp_ms, camera_id, jpeg_data)
+                if save_enabled.get(camera_id, False):
+                    enqueue_frame_save(timestamp_ms, camera_id, jpeg_data)
+                    filepath = Path("(save pending)")
                 else:
-                    filepath = Path(f"(save disabled)")
+                    filepath = Path("(save disabled)")
 
                 frame_counters[camera_id] = frame_counters.get(camera_id, 0) + 1
                 if frame_counters[camera_id] % 200 == 0:
@@ -255,12 +309,6 @@ async def websocket_handler(websocket):
                     "filepath": str(filepath),
                 }
 
-                q = frame_queues.get(camera_id)
-                if q:
-                    if q.full():
-                        q.get_nowait()
-                    q.put_nowait(jpeg_data)
-
             except struct.error as e:
                 print(f"[WS] Parse error: {e}")
             except Exception as e:
@@ -268,37 +316,155 @@ async def websocket_handler(websocket):
 
     except websockets.exceptions.ConnectionClosed:
         print(f"[WS] Client {client_ip} disconnected")
-        active_ws_connections.pop(client_ip, None)
     except Exception as e:
         print(f"[WS] Error: {e}")
-        active_ws_connections.pop(client_ip, None)
+    finally:
+        if active_ws_connections.get(client_ip) is websocket:
+            active_ws_connections.pop(client_ip, None)
 
     print("[WS] Waiting for new connection...")
+
+
+def normalize_jpeg(camera_id: int, jpeg_data: bytes) -> bytes:
+    """Validate a JPEG and trim DMA padding if present."""
+    if len(jpeg_data) < 16:
+        raise ValueError(f"JPEG payload too short: cam{camera_id}, size={len(jpeg_data)}")
+
+    if jpeg_data[:2] != b"\xff\xd8" or jpeg_data[-2:] != b"\xff\xd9":
+        soi = jpeg_data.find(b"\xff\xd8")
+        eoi = jpeg_data.find(b"\xff\xd9", soi + 2) if soi >= 0 else -1
+        if soi < 0 or eoi < 0:
+            head = jpeg_data[:4].hex(" ")
+            tail = jpeg_data[-4:].hex(" ")
+            raise ValueError(
+                f"Invalid JPEG payload: cam{camera_id}, size={len(jpeg_data)}, "
+                f"head={head}, tail={tail}"
+            )
+
+        normalized_len = eoi + 2 - soi
+        print(
+            f"[TCP] cam{camera_id} normalized JPEG: "
+            f"payload={len(jpeg_data)}, jpeg={normalized_len}, prefix={soi}, "
+            f"suffix={len(jpeg_data) - (eoi + 2)}"
+        )
+        jpeg_data = jpeg_data[soi:eoi + 2]
+
+    return jpeg_data
+
+
+async def publish_frame(timestamp_ms: int, camera_id: int, jpeg_data: bytes) -> None:
+    """Publish immediately and enqueue disk work without blocking TCP receive."""
+    frame_counters[camera_id] = frame_counters.get(camera_id, 0) + 1
+    if frame_counters[camera_id] % 200 == 0:
+        print(
+            f"[TCP] cam{camera_id} received {frame_counters[camera_id]} frames, "
+            f"latest {len(jpeg_data)} bytes"
+        )
+
+    latest_frames[camera_id] = jpeg_data
+    latest_frame_infos[camera_id] = {
+        "camera_id": camera_id,
+        "timestamp_ms": timestamp_ms,
+        "size": len(jpeg_data),
+        "filepath": "(save pending)" if save_enabled.get(camera_id, False) else "(save disabled)",
+    }
+
+    if save_enabled.get(camera_id, False):
+        enqueue_frame_save(timestamp_ms, camera_id, jpeg_data)
+
+
+async def tcp_image_handler(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    expected_camera_id: int,
+) -> None:
+    """Receive a sequence of framed JPEG images from one camera connection."""
+    peer = writer.get_extra_info("peername")
+    previous_writer = active_tcp_writers.get(expected_camera_id)
+    if previous_writer and previous_writer is not writer:
+        print(f"[TCP] cam{expected_camera_id} replacing stale connection")
+        previous_writer.close()
+    active_tcp_writers[expected_camera_id] = writer
+    print(f"[TCP] cam{expected_camera_id} connected from {peer}")
+    stats_started = time.monotonic()
+    last_arrival: float | None = None
+    received_frames = 0
+    received_bytes = 0
+    max_gap_ms = 0
+    try:
+        while True:
+            raw_header = await reader.readexactly(IMAGE_HEADER.size)
+            (magic, version, message_type, camera_id, flags, sequence,
+             timestamp_us, payload_len, width, height, crc32) = IMAGE_HEADER.unpack(raw_header)
+            del flags, crc32
+
+            if magic != IMAGE_MAGIC or version != IMAGE_VERSION or message_type != IMAGE_TYPE_JPEG:
+                raise ValueError(
+                    f"invalid header magic={magic!r}, version={version}, type={message_type}"
+                )
+            if camera_id != expected_camera_id:
+                raise ValueError(
+                    f"port camera mismatch: expected cam{expected_camera_id}, got cam{camera_id}"
+                )
+            if not 0 < payload_len <= MAX_JPEG_SIZE:
+                raise ValueError(f"invalid JPEG length: {payload_len}")
+
+            jpeg_data = normalize_jpeg(camera_id, await reader.readexactly(payload_len))
+            await publish_frame(timestamp_us // 1000, camera_id, jpeg_data)
+
+            arrived = time.monotonic()
+            gap_ms = int((arrived - last_arrival) * 1000) if last_arrival is not None else 0
+            last_arrival = arrived
+            max_gap_ms = max(max_gap_ms, gap_ms)
+            received_frames += 1
+            received_bytes += len(jpeg_data)
+            elapsed = arrived - stats_started
+            if elapsed >= 5:
+                print(
+                    f"[TCP] cam{camera_id} received {received_frames / elapsed:.2f}fps, "
+                    f"{received_bytes * 8 / elapsed / 1000:.0f}kbps, "
+                    f"max_gap={max_gap_ms}ms"
+                )
+                stats_started = arrived
+                received_frames = 0
+                received_bytes = 0
+                max_gap_ms = 0
+
+            if sequence and sequence % 1000 == 0:
+                print(f"[TCP] cam{camera_id} seq={sequence}, {width}x{height}")
+    except asyncio.IncompleteReadError:
+        print(f"[TCP] cam{expected_camera_id} disconnected")
+    except (ConnectionResetError, ValueError, struct.error) as exc:
+        print(f"[TCP] cam{expected_camera_id} connection error: {exc}")
+    finally:
+        if active_tcp_writers.get(expected_camera_id) is writer:
+            active_tcp_writers.pop(expected_camera_id, None)
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except Exception:
+            pass
 
 
 async def send_mjpeg_stream(writer: asyncio.StreamWriter, camera_id: int) -> None:
     boundary = "frame"
     writer.write(
         b"HTTP/1.1 200 OK\r\n"
-        b"Content-Type: multipart/x-mixed-replace; boundary=--frame\r\n"
+        b"Content-Type: multipart/x-mixed-replace; boundary=frame\r\n"
         b"Cache-Control: no-cache, no-store, must-revalidate\r\n"
         b"Connection: close\r\n"
         b"\r\n"
     )
-    await writer.drain()
+    await asyncio.wait_for(writer.drain(), timeout=CLIENT_DRAIN_TIMEOUT_SECONDS)
 
-    q = frame_queues.get(camera_id)
+    last_counter = -1
     while True:
-        try:
-            if q:
-                frame = await asyncio.wait_for(q.get(), timeout=30)
-            else:
-                await asyncio.sleep(1)
-                continue
-        except asyncio.TimeoutError:
-            frame = latest_frames.get(camera_id)
-            if not frame:
-                continue
+        counter = frame_counters.get(camera_id, 0)
+        frame = latest_frames.get(camera_id)
+        if not frame or counter == last_counter:
+            await asyncio.sleep(0.01)
+            continue
+        last_counter = counter
 
         frame_bytes = (
             f"--{boundary}\r\n"
@@ -308,8 +474,10 @@ async def send_mjpeg_stream(writer: asyncio.StreamWriter, camera_id: int) -> Non
 
         try:
             writer.write(frame_bytes)
-            await writer.drain()
-        except (ConnectionResetError, BrokenPipeError):
+            await asyncio.wait_for(
+                writer.drain(), timeout=CLIENT_DRAIN_TIMEOUT_SECONDS
+            )
+        except (asyncio.TimeoutError, ConnectionResetError, BrokenPipeError):
             break
 
 
@@ -333,7 +501,6 @@ def render_index() -> bytes:
         '<div class="cameras">\n'
         '  <div class="camera-card"><h2>CSI (cam0)</h2><img src="/stream_m" alt="cam0"></div>\n'
         '  <div class="camera-card"><h2>USB (cam1)</h2><img src="/stream_l" alt="cam1"></div>\n'
-        '  <div class="camera-card"><h2>HOST3 (cam2)</h2><img src="/stream_r" alt="cam2"></div>\n'
         "</div>\n"
         '<div class="voice-control" style="margin-top:30px;padding:15px;background:#2a2a2a;border-radius:10px;display:inline-block;">\n'
         '<h2 style="font-size:16px;margin:0 0 10px 0;">Voice to ESP32</h2>\n'
@@ -593,21 +760,44 @@ async def http_handler(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
 
 async def main():
     """Start both WebSocket and HTTP servers."""
-    await asyncio.start_server(http_handler, "0.0.0.0", HTTP_PORT)
+    background_tasks = []
+    for camera_id in range(TCP_CAMERA_COUNT):
+        background_tasks.append(
+            asyncio.create_task(save_worker(camera_id), name=f"save-cam{camera_id}")
+        )
+
+    servers = [await asyncio.start_server(http_handler, "0.0.0.0", HTTP_PORT)]
     print(f"[HTTP] Preview page: http://localhost:{HTTP_PORT}/")
     print(f"[HTTP] CSI stream:   http://localhost:{HTTP_PORT}/stream_m")
     print(f"[HTTP] HOST2 stream: http://localhost:{HTTP_PORT}/stream_l")
-    print(f"[HTTP] HOST3 stream: http://localhost:{HTTP_PORT}/stream_r")
     print(f"[HTTP] DHT11 API:     http://localhost:{HTTP_PORT}/api/sensor/dht11")
 
-    await websockets.serve(websocket_handler, "0.0.0.0", WS_PORT)
+    servers.append(await websockets.serve(websocket_handler, "0.0.0.0", WS_PORT))
     print(f"[WS] WebSocket server running on ws://0.0.0.0:{WS_PORT}")
     print(f"[WS] cam0(CSI)   -> {FRAMES_DIRS[0]}")
     print(f"[WS] cam1(USB) -> {FRAMES_DIRS[1]}")
-    print(f"[WS] cam2(HOST3) -> {FRAMES_DIRS[2]}")
+
+    for camera_id in range(TCP_CAMERA_COUNT):
+        port = TCP_BASE_PORT + camera_id
+        servers.append(await asyncio.start_server(
+            lambda reader, writer, cam=camera_id: tcp_image_handler(
+                reader, writer, cam
+            ),
+            "0.0.0.0",
+            port,
+        ))
+        print(f"[TCP] cam{camera_id} image server: 0.0.0.0:{port}")
+
     print("[WS] Waiting for ESP32-P4 connection...")
 
-    await asyncio.Future()
+    try:
+        await asyncio.Future()
+    finally:
+        for task in background_tasks:
+            task.cancel()
+        for server in servers:
+            server.close()
+            await server.wait_closed()
 
 
 if __name__ == "__main__":
