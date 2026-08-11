@@ -12,6 +12,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_websocket_client.h"
+#include "fitness_ui.h"
 #include "voice_output.h"
 
 #define WS_POOL_NODES 16
@@ -147,7 +148,25 @@ static void ws_event_handler(void *arg, esp_event_base_t base, int32_t event_id,
 {
     (void)arg;
     (void)base;
-    (void)event_id;
+
+    if (event_id == WEBSOCKET_EVENT_CONNECTED) {
+        fitness_ui_set_connection_state(FITNESS_UI_CONNECTION_ONLINE,
+                                        FITNESS_UI_RECEIPT_WAITING);
+        return;
+    }
+    if (event_id == WEBSOCKET_EVENT_DISCONNECTED) {
+        fitness_ui_set_connection_state(FITNESS_UI_CONNECTION_OFFLINE,
+                                        FITNESS_UI_RECEIPT_WAITING);
+        return;
+    }
+    if (event_id == WEBSOCKET_EVENT_ERROR) {
+        fitness_ui_set_connection_state(FITNESS_UI_CONNECTION_OFFLINE,
+                                        FITNESS_UI_RECEIPT_ERROR);
+        return;
+    }
+    if (event_id != WEBSOCKET_EVENT_DATA) {
+        return;
+    }
 
     esp_websocket_event_data_t *data = (esp_websocket_event_data_t *)event_data;
     if (data->op_code != 0x01) {
@@ -169,6 +188,10 @@ static void ws_event_handler(void *arg, esp_event_base_t base, int32_t event_id,
     esp_err_t ret = voice_output_speak_json(json);
     if (ret != ESP_OK) {
         ESP_LOGW(TAG, "voice: dropped (%s)", esp_err_to_name(ret));
+    }
+    ret = fitness_ui_update_from_voice_json(json);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "fitness UI: message ignored (%s)", esp_err_to_name(ret));
     }
     free(json);
 }
@@ -227,7 +250,9 @@ esp_err_t ws_streamer_start(const char *url)
     s_ws_client = esp_websocket_client_init(&ws_cfg);
     ESP_RETURN_ON_FALSE(s_ws_client, ESP_FAIL, TAG, "failed to init WebSocket client");
 
-    esp_websocket_register_events(s_ws_client, WEBSOCKET_EVENT_DATA, ws_event_handler, NULL);
+    esp_websocket_register_events(s_ws_client, WEBSOCKET_EVENT_ANY, ws_event_handler, NULL);
+    fitness_ui_set_connection_state(FITNESS_UI_CONNECTION_CONNECTING,
+                                    FITNESS_UI_RECEIPT_WAITING);
 
     ESP_LOGI(TAG, "WebSocket connecting to %s", url);
     return esp_websocket_client_start(s_ws_client);
@@ -282,5 +307,33 @@ esp_err_t ws_streamer_submit(const ws_streamer_frame_t *frame)
         return ESP_ERR_TIMEOUT;
     }
 
+    return ESP_OK;
+}
+
+esp_err_t ws_streamer_send_text(const char *text)
+{
+    if (!text || text[0] == '\0') {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_ws_client || !esp_websocket_client_is_connected(s_ws_client)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!s_send_mutex || xSemaphoreTake(s_send_mutex, pdMS_TO_TICKS(WS_SEND_TIMEOUT_MS)) != pdPASS) {
+        return ESP_ERR_TIMEOUT;
+    }
+
+    size_t length = strlen(text);
+    int sent = esp_websocket_client_send_text(s_ws_client, text, length,
+                                              pdMS_TO_TICKS(WS_SEND_TIMEOUT_MS));
+    xSemaphoreGive(s_send_mutex);
+
+    if (sent < 0) {
+        ESP_LOGW(TAG, "WebSocket text send failed: %d", sent);
+        return ESP_FAIL;
+    }
+    if ((size_t)sent != length) {
+        ESP_LOGW(TAG, "WebSocket text partial send %d/%u", sent, (unsigned)length);
+        return ESP_ERR_INVALID_SIZE;
+    }
     return ESP_OK;
 }

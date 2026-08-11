@@ -27,7 +27,9 @@
 #include "mdns.h"
 #include "nvs_flash.h"
 #include "camera_source.h"
+#include "dht11_sensor.h"
 #include "example_video_common.h"
+#include "fitness_ui.h"
 #include "provisioning_button.h"
 #include "provisioning_manager.h"
 #include "remote_log.h"
@@ -69,6 +71,15 @@ static void start_voice_output(void)
                  esp_err_to_name(ret));
     }
 #endif
+}
+
+static void start_fitness_ui(void)
+{
+    esp_err_t ret = fitness_ui_start();
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "Fitness UI unavailable; camera and voice continue: %s",
+                 esp_err_to_name(ret));
+    }
 }
 
 static void memory_diagnostics_task(void *arg)
@@ -522,6 +533,7 @@ void app_main(void)
 #if CONFIG_EXAMPLE_USB_MINIMAL_VALIDATION_MODE
     ESP_LOGW(TAG, "USB minimal validation mode: CSI, Wi-Fi, WebSocket and HTTP are disabled");
     ESP_ERROR_CHECK(example_video_init());
+    start_fitness_ui();
     start_voice_output();
     ESP_ERROR_CHECK(start_camera_sources());
     ESP_LOGI(TAG, "USB minimal validation started; connect one camera directly to the USB root port");
@@ -545,6 +557,7 @@ void app_main(void)
 
     ESP_ERROR_CHECK(example_video_init());
 
+    start_fitness_ui();
     start_voice_output();
 
     ESP_ERROR_CHECK(esp_netif_init());
@@ -559,10 +572,8 @@ void app_main(void)
 
     esp_err_t sta_ret = sta_connect_from_nvs();
     if (sta_ret != ESP_OK) {
-        ESP_LOGW(TAG, "STA connect failed, clearing saved WiFi credentials and restarting into AP provisioning mode");
-        ESP_ERROR_CHECK(wifi_cred_store_erase());
-        vTaskDelay(pdMS_TO_TICKS(500));
-        esp_restart();
+        ESP_LOGE(TAG, "STA connection stopped; saved WiFi and server IP are retained: %s. "
+                 "Hold BOOT to clear provisioning", esp_err_to_name(sta_ret));
         return;
     }
 
@@ -573,6 +584,7 @@ void app_main(void)
     char ws_url[64] = {0};
     snprintf(ws_url, sizeof(ws_url), "ws://%s:8765", pc_ip);
     ESP_ERROR_CHECK(ws_streamer_start(ws_url));
+    ESP_ERROR_CHECK(dht11_sensor_start());
     ESP_ERROR_CHECK(start_camera_sources());
 #if CONFIG_EXAMPLE_USB_CSI_NETWORK_VALIDATION_MODE || \
     CONFIG_EXAMPLE_DUAL_USB_NETWORK_VALIDATION_MODE
@@ -596,6 +608,7 @@ void app_main(void)
     }
 
     ESP_ERROR_CHECK(example_video_init());
+    start_fitness_ui();
     start_voice_output();
 
     ESP_ERROR_CHECK(esp_netif_init());
@@ -620,15 +633,14 @@ void app_main(void)
             }
 
             ESP_ERROR_CHECK(ws_streamer_start(ws_url[0] ? ws_url : NULL));
+            ESP_ERROR_CHECK(dht11_sensor_start());
             ESP_ERROR_CHECK(start_camera_sources());
             ESP_ERROR_CHECK(http_server_init());
 
             ESP_LOGI(TAG, "Camera web server starts");
         } else {
-            ESP_LOGW(TAG, "STA connect failed, clearing saved WiFi credentials and restarting into AP provisioning mode");
-            ESP_ERROR_CHECK(wifi_cred_store_erase());
-            vTaskDelay(pdMS_TO_TICKS(500));
-            esp_restart();
+            ESP_LOGE(TAG, "STA connection stopped; saved WiFi and server IP are retained: %s. "
+                     "Hold BOOT to clear provisioning", esp_err_to_name(sta_ret));
             return;
         }
     } else {

@@ -1,0 +1,31 @@
+Executing action: all (aliases: build)
+Running ninja in directory D:\WHR\program\iot\camera_worktree_1\build
+Executing "ninja all"...
+[1/11] C:\WINDOWS\system32\cmd.exe /C "cd /D D:\WHR\program\iot\camera_worktree_1\build\esp-idf\main && C:\Espressif\tools\python\v5.5.4\venv\Scripts\python.exe C:/esp/v5.5.4/esp-idf/components/spiffs/spiffsgen.py 0x40000 D:/WHR/program/iot/camera_worktree_1/data D:/WHR/program/iot/camera_worktree_1/build/storage.bin --page-size=256 --obj-name-len=32 --meta-len=4 --use-magic --use-magic-len"
+[2/11] Performing build step for 'bootloader'
+[1/1] C:\WINDOWS\system32\cmd.exe /C "cd /D D:\WHR\program\iot\camera_worktree_1\build\bootloader\esp-idf\esptool_py && C:\Espressif\tools\python\v5.5.4\venv\Scripts\python.exe C:/esp/v5.5.4/esp-idf/components/partition_table/check_sizes.py --offset 0x8000 bootloader 0x2000 D:/WHR/program/iot/camera_worktree_1/build/bootloader/bootloader.bin"
+Bootloader binary size 0x5a20 bytes. 0x5e0 bytes (6%) free.
+[3/11] No install step for 'bootloader'
+[4/11] Completed 'bootloader'
+[5/11] Building C object esp-idf/main/CMakeFiles/__idf_main.dir/fitness_ui.c.obj
+[6/11] Building C object esp-idf/main/CMakeFiles/__idf_main.dir/assets/fitness_muscle_atlas.c.obj
+[7/11] Linking C static library esp-idf\main\libmain.a
+[8/11] Generating esp-idf/esp_system/ld/sections.ld
+[9/11] Linking CXX executable simple_video_server.elf
+[10/11] Generating binary image from built executable
+esptool.py v4.12.dev2
+Creating esp32p4 image...
+Merged 2 ELF sections
+Successfully created esp32p4 image.
+Generated D:/WHR/program/iot/camera_worktree_1/build/simple_video_server.bin
+[11/11] C:\WINDOWS\system32\cmd.exe /C "cd /D D:\WHR\program\iot\camera_worktree_1\build\esp-idf\esptool_py && C:\Espressif\tools\python\v5.5.4\venv\Scripts\python.exe C:/esp/v5.5.4/esp-idf/components/partition_table/check_sizes.py --offset 0x8000 partition --type app D:/WHR/program/iot/camera_worktree_1/build/partition_table/partition-table.bin D:/WHR/program/iot/camera_worktree_1/build/simple_video_server.bin"
+simple_video_server.bin binary size 0x24d290 bytes. Smallest app partition is 0x500000 bytes. 0x2b2d70 bytes (54%) free.
+
+Project build complete. To flash, run:
+ idf.py flash
+or
+ idf.py -p PORT flash
+or
+ python -m esptool --chip esp32p4 -b 460800 --before default_reset --after hard_reset write_flash --flash_mode dio --flash_size 16MB --flash_freq 80m 0x2000 build\bootloader\bootloader.bin 0x8000 build\partition_table\partition-table.bin 0x10000 build\simple_video_server.bin 0x510000 managed_components\espressif__esp-sr\esp-tts\esp_tts_chinese\esp_tts_voice_data_xiaoxin_small.dat 0x8dd000 build\storage.bin
+or from the "D:\WHR\program\iot\camera_worktree_1\build" directory
+ python -m esptool --chip esp32p4 -b 460800 --before default_reset --after hard_reset write_flash "@flash_args"

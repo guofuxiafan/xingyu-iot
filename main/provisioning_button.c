@@ -1,4 +1,5 @@
 #include "provisioning_button.h"
+#include "fitness_ui.h"
 #include "wifi_cred_store.h"
 
 #include "esp_log.h"
@@ -24,6 +25,7 @@ static const char *TAG = "provisioning_button";
 static void provisioning_button_task(void *pvParameters)
 {
     uint32_t press_count = 0;
+    bool long_press_handled = false;
 
     ESP_LOGI(TAG, "button task started on GPIO%d, long-press threshold %d ms (%d ticks)",
              CONFIG_EXAMPLE_PROVISION_BUTTON_GPIO,
@@ -36,15 +38,28 @@ static void provisioning_button_task(void *pvParameters)
         /* GPIO35 (BOOT): internal 45k pull-up → LOW = pressed */
         if (level == 0) {
             press_count++;
-            if (press_count >= REQUIRED_COUNT) {
-                ESP_LOGI(TAG, "long-press detected (%" PRIu32 " ms), erasing NVS and restarting for provisioning mode",
+            if (!long_press_handled && press_count >= REQUIRED_COUNT) {
+                long_press_handled = true;
+                ESP_LOGI(TAG, "long-press detected (%" PRIu32 " ms), erasing saved WiFi and server PC IP",
                          press_count * POLL_INTERVAL_MS);
-                wifi_cred_store_erase();
-                esp_restart();
-                /* never returns */
+                esp_err_t err = wifi_cred_store_erase();
+                if (err == ESP_OK) {
+                    ESP_LOGI(TAG, "provisioning data erased; restarting into AP provisioning mode");
+                    esp_restart();
+                    /* never returns */
+                }
+                ESP_LOGE(TAG, "failed to erase provisioning data: %s", esp_err_to_name(err));
             }
         } else {
-            press_count = 0;  /* reset on release */
+            if (press_count > 0 && !long_press_handled) {
+                esp_err_t err = fitness_ui_handle_boot_short_press();
+                if (err != ESP_OK) {
+                    ESP_LOGW(TAG, "BOOT short press could not update display sleep policy: %s",
+                             esp_err_to_name(err));
+                }
+            }
+            press_count = 0;
+            long_press_handled = false;
         }
 
         vTaskDelay(pdMS_TO_TICKS(POLL_INTERVAL_MS));

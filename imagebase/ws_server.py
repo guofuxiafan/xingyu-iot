@@ -5,7 +5,8 @@ WebSocket server to receive JPEG frames from ESP32-P4 and serve local MJPEG stre
 
 import asyncio
 import struct
-from datetime import datetime
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import json as json_module
@@ -40,6 +41,83 @@ frame_queues: dict[int, asyncio.Queue] = {i: asyncio.Queue(maxsize=2) for i in r
 save_enabled: dict[int, bool] = {0: False, 1: False, 2: False}
 
 active_ws_connections: dict[str, websockets.WebSocketServerProtocol] = {}
+latest_dht11: dict | None = None
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def record_dht11_message(message: str, client_ip: str) -> bool:
+    """Validate one DHT11 telemetry text frame and retain its latest value."""
+    global latest_dht11
+
+    try:
+        payload = json_module.loads(message)
+    except json_module.JSONDecodeError:
+        print(f"[WS] Ignored invalid DHT11 JSON from {client_ip}")
+        return False
+
+    if not isinstance(payload, dict) or payload.get("type") != "dht11":
+        return False
+
+    temperature = payload.get("temperature_c")
+    humidity = payload.get("humidity_percent")
+    uptime_ms = payload.get("device_uptime_ms")
+    if (not _is_number(temperature) or not _is_number(humidity) or
+            not isinstance(uptime_ms, int) or isinstance(uptime_ms, bool) or uptime_ms < 0):
+        print(f"[WS] Ignored malformed DHT11 telemetry from {client_ip}")
+        return False
+    if not 0 <= temperature <= 60 or not 0 <= humidity <= 100:
+        print(f"[WS] Ignored out-of-range DHT11 telemetry from {client_ip}: "
+              f"temperature={temperature}, humidity={humidity}")
+        return False
+
+    latest_dht11 = {
+        "temperature_c": temperature,
+        "humidity_percent": humidity,
+        "device_uptime_ms": uptime_ms,
+        "received_at": _utc_now(),
+        "received_at_epoch": time.time(),
+        "client_ip": client_ip,
+    }
+    print(f"[WS] DHT11: {temperature}C, {humidity}% from {client_ip}")
+    return True
+
+
+def dht11_api_response() -> tuple[int, dict]:
+    """Build the response for the latest DHT11 reading endpoint."""
+    if latest_dht11 is None:
+        return 503, {"ok": False, "message": "no DHT11 reading received"}
+
+    return 200, {
+        "ok": True,
+        "sensor": "dht11",
+        "temperature_c": latest_dht11["temperature_c"],
+        "humidity_percent": latest_dht11["humidity_percent"],
+        "received_at": latest_dht11["received_at"],
+        "device_uptime_ms": latest_dht11["device_uptime_ms"],
+        "age_seconds": max(0, int(time.time() - latest_dht11["received_at_epoch"])),
+    }
+
+
+async def send_json_response(writer: asyncio.StreamWriter, status_code: int, payload: dict) -> None:
+    body = json_module.dumps(payload, ensure_ascii=False).encode()
+    reason = b"OK" if status_code == 200 else b"Service Unavailable"
+    writer.write(
+        b"HTTP/1.1 " + str(status_code).encode() + b" " + reason + b"\r\n"
+        b"Content-Type: application/json; charset=utf-8\r\n"
+        b"Cache-Control: no-store\r\n"
+        b"Content-Length: " + str(len(body)).encode() + b"\r\n"
+        b"Connection: close\r\n"
+        b"\r\n"
+    )
+    writer.write(body)
+    await writer.drain()
 
 
 def parse_frame(data: bytes) -> tuple[int, int, bytes]:
@@ -116,10 +194,13 @@ def cleanup_old_frames(camera_id: int) -> None:
         print(f"[cleanup] cam{camera_id} deleted {deleted} old frames")
 
 
-async def send_voice_to_esp32(text: str) -> bool:
+async def send_voice_to_esp32(text: str, compensation=None) -> bool:
     if not active_ws_connections:
         return False
-    payload = json_module.dumps({"items": [{"text": text}]}, ensure_ascii=False)
+    message = {"items": [{"text": text}]}
+    if compensation is not None:
+        message["compensation"] = compensation
+    payload = json_module.dumps(message, ensure_ascii=False)
     disconnected = []
     sent_count = 0
     for client_ip, ws in list(active_ws_connections.items()):
@@ -145,6 +226,9 @@ async def websocket_handler(websocket):
 
     try:
         async for message in websocket:
+            if isinstance(message, str):
+                record_dht11_message(message, client_ip)
+                continue
             if not isinstance(message, bytes):
                 continue
 
@@ -337,7 +421,10 @@ async def http_handler(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
 
         if matched_cam is not None:
             await send_mjpeg_stream(writer, matched_cam)
-        elif b"GET / " in request or b"GET /" in request:
+        elif request_line.startswith("GET /api/sensor/dht11 "):
+            status_code, response = dht11_api_response()
+            await send_json_response(writer, status_code, response)
+        elif request_line.startswith("GET / "):
             body = render_index()
             writer.write(
                 b"HTTP/1.1 200 OK\r\n"
@@ -425,7 +512,25 @@ async def http_handler(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
                     await writer.drain()
                     return
                 if active_ws_connections:
-                    await send_voice_to_esp32(suggestion)
+                    compensation = None
+                    compensation_keys = (
+                        "compensation",
+                        "compensations",
+                        "compensation_muscles",
+                        "compensating_muscles",
+                        "muscle_compensation",
+                        "muscle_compensations",
+                    )
+                    for key in compensation_keys:
+                        if key in event:
+                            compensation = event[key]
+                            break
+                    if compensation is None and isinstance(event.get("coaching"), dict):
+                        for key in compensation_keys:
+                            if key in event["coaching"]:
+                                compensation = event["coaching"][key]
+                                break
+                    await send_voice_to_esp32(suggestion, compensation)
                     response = json_module.dumps({"accepted": True, "event_id": event_id})
                     status_line = b"HTTP/1.1 200 OK\r\n"
                 else:
@@ -493,6 +598,7 @@ async def main():
     print(f"[HTTP] CSI stream:   http://localhost:{HTTP_PORT}/stream_m")
     print(f"[HTTP] HOST2 stream: http://localhost:{HTTP_PORT}/stream_l")
     print(f"[HTTP] HOST3 stream: http://localhost:{HTTP_PORT}/stream_r")
+    print(f"[HTTP] DHT11 API:     http://localhost:{HTTP_PORT}/api/sensor/dht11")
 
     await websockets.serve(websocket_handler, "0.0.0.0", WS_PORT)
     print(f"[WS] WebSocket server running on ws://0.0.0.0:{WS_PORT}")

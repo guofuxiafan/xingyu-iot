@@ -2,6 +2,7 @@
 #include "wifi_cred_store.h"
 
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_wifi.h"
 #include "esp_event.h"
 #include "esp_netif.h"
@@ -16,6 +17,10 @@
 #define CONFIG_EXAMPLE_PROVISION_STA_MAX_RETRY 5
 #endif
 
+#ifndef CONFIG_EXAMPLE_PROVISION_STA_CONNECT_TIMEOUT_MS
+#define CONFIG_EXAMPLE_PROVISION_STA_CONNECT_TIMEOUT_MS 180000
+#endif
+
 #ifndef EXAMPLE_WIFI_SCAN_METHOD
 #define EXAMPLE_WIFI_SCAN_METHOD WIFI_ALL_CHANNEL_SCAN
 #endif
@@ -27,37 +32,64 @@
 static const char *TAG = "sta_connect";
 static SemaphoreHandle_t s_sem_connect_done;
 static int s_retry_count = 0;
+static volatile bool s_reconnect_enabled;
+static int64_t s_reconnect_window_start_us;
 
 static void sta_event_handler(void *arg, esp_event_base_t event_base,
                               int32_t event_id, void *event_data)
 {
     if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
-        esp_wifi_connect();
+        if (s_reconnect_enabled) {
+            esp_wifi_connect();
+        }
     } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_CONNECTED) {
         ESP_LOGI(TAG, "WiFi connected");
 #if CONFIG_EXAMPLE_CONNECT_IPV6
         esp_netif_create_ip6_linklocal(esp_netif_get_handle_from_ifkey("WIFI_STA_DEF"));
 #endif
     } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
+        if (!s_reconnect_enabled) {
+            return;
+        }
+
+        int64_t now_us = esp_timer_get_time();
+        if (s_reconnect_window_start_us == 0) {
+            s_reconnect_window_start_us = now_us;
+        }
+        int64_t elapsed_ms = (now_us - s_reconnect_window_start_us) / 1000;
+        if (elapsed_ms >= CONFIG_EXAMPLE_PROVISION_STA_CONNECT_TIMEOUT_MS) {
+            s_reconnect_enabled = false;
+            ESP_LOGE(TAG, "WiFi unavailable for %d ms; stopping reconnects and retaining saved "
+                     "WiFi/server IP. Hold BOOT to clear provisioning",
+                     CONFIG_EXAMPLE_PROVISION_STA_CONNECT_TIMEOUT_MS);
+            return;
+        }
+
         s_retry_count++;
         wifi_event_sta_disconnected_t *disconn = (wifi_event_sta_disconnected_t *)event_data;
         ESP_LOGW(TAG, "WiFi disconnected, reason=%d, retry %d/%d",
                  disconn->reason, s_retry_count, CONFIG_EXAMPLE_PROVISION_STA_MAX_RETRY);
 
-        if (s_retry_count < CONFIG_EXAMPLE_PROVISION_STA_MAX_RETRY) {
-            ESP_LOGI(TAG, "Reconnect attempt %d/%d in 5s...",
-                     s_retry_count + 1, CONFIG_EXAMPLE_PROVISION_STA_MAX_RETRY);
-            vTaskDelay(pdMS_TO_TICKS(5000));
+        if (s_retry_count >= CONFIG_EXAMPLE_PROVISION_STA_MAX_RETRY) {
+            ESP_LOGW(TAG, "WiFi still unavailable after %d retries; saved credentials are retained. "
+                     "Hold BOOT to clear them and enter AP provisioning mode",
+                     CONFIG_EXAMPLE_PROVISION_STA_MAX_RETRY);
+            s_retry_count = 0;
+        }
+
+        ESP_LOGI(TAG, "Reconnect in 5s...");
+        vTaskDelay(pdMS_TO_TICKS(5000));
+        if (s_reconnect_enabled) {
             esp_wifi_connect();
-        } else {
-            ESP_LOGE(TAG, "WiFi connection failed after %d retries", CONFIG_EXAMPLE_PROVISION_STA_MAX_RETRY);
-            xSemaphoreGive(s_sem_connect_done); /* signal failure */
         }
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *event = (ip_event_got_ip_t *)event_data;
         ESP_LOGI(TAG, "Connected, IPv4=" IPSTR, IP2STR(&event->ip_info.ip));
         s_retry_count = 0;
-        xSemaphoreGive(s_sem_connect_done); /* signal success */
+        s_reconnect_window_start_us = 0;
+        if (s_sem_connect_done != NULL) {
+            xSemaphoreGive(s_sem_connect_done); /* signal initial connection success */
+        }
     }
 }
 
@@ -100,6 +132,8 @@ esp_err_t sta_connect_from_nvs(void)
     /* Register event handlers */
     s_sem_connect_done = xSemaphoreCreateBinary();
     s_retry_count = 0;
+    s_reconnect_enabled = true;
+    s_reconnect_window_start_us = esp_timer_get_time();
 
     esp_event_handler_instance_t instance_wifi;
     esp_event_handler_instance_t instance_ip;
@@ -138,19 +172,23 @@ esp_err_t sta_connect_from_nvs(void)
         ESP_LOGW(TAG, "Failed to disable WiFi power save: %s", esp_err_to_name(err));
     }
 
-    /* Block until got_ip (success) or max retries exceeded (failure) */
-    BaseType_t sem_ret = xSemaphoreTake(s_sem_connect_done, pdMS_TO_TICKS(30000));
+    /* Wait up to three minutes for an initial IP address. */
+    BaseType_t connected = xSemaphoreTake(
+        s_sem_connect_done,
+        pdMS_TO_TICKS(CONFIG_EXAMPLE_PROVISION_STA_CONNECT_TIMEOUT_MS));
 
-    if (s_retry_count >= CONFIG_EXAMPLE_PROVISION_STA_MAX_RETRY || sem_ret == pdFALSE) {
-        /* Failure: stop WiFi and clean up */
+    if (connected != pdTRUE) {
+        s_reconnect_enabled = false;
+        ESP_LOGE(TAG, "Initial WiFi connection timed out after %d ms; provisioning data retained",
+                 CONFIG_EXAMPLE_PROVISION_STA_CONNECT_TIMEOUT_MS);
         esp_wifi_stop();
         esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, instance_wifi);
         esp_event_handler_instance_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, instance_ip);
         vSemaphoreDelete(s_sem_connect_done);
-        return ESP_FAIL;
+        s_sem_connect_done = NULL;
+        return ESP_ERR_TIMEOUT;
     }
 
-    /* Success: WiFi stays up, handlers stay registered for auto-reconnect */
-    vSemaphoreDelete(s_sem_connect_done);
+    /* Keep the semaphore because registered handlers also serve later reconnects. */
     return ESP_OK;
 }

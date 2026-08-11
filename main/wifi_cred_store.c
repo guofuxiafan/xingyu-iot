@@ -179,7 +179,7 @@ esp_err_t wifi_cred_store_erase(void)
         return err;
     }
 
-    ESP_LOGI(TAG, "erase: credentials erased");
+    ESP_LOGI(TAG, "erase: WiFi credentials and server PC IP erased");
     return ESP_OK;
 }
 

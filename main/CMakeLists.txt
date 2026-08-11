@@ -1,6 +1,11 @@
 set(srcs "simple_video_server_example.c"
          "camera_source.c"
          "ws_streamer.c"
+         "fitness_ui.c"
+         "assets/fitness_muscle_base.c"
+         "assets/fitness_muscle_regions.c"
+         "assets/fitness_ui_font.c"
+         "dht11_sensor.c"
          "wifi_cred_store.c"
          "remote_log.c"
          "provisioning_button.c"
@@ -19,6 +24,7 @@ idf_component_register(SRCS "${srcs}"
                        PRIV_REQUIRES nvs_flash esp_wifi esp_netif esp_http_server esp_event esp_driver_gpio
                                      esp_psram esp_mm esp_timer json lwip mdns esp_websocket_client example_video_common
                                      esp_driver_i2s esp_driver_i2c spiffs esp_partition esp_codec_dev esp-sr
+                                     esp_driver_rmt esp_lvgl_port esp_lcd_jd9365_10_1
                        EMBED_TXTFILES ${html_files}
                        EMBED_FILES root.html)
 

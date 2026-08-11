@@ -20,6 +20,9 @@ typedef struct {
 esp_err_t ws_streamer_start(const char *url);
 esp_err_t ws_streamer_submit(const ws_streamer_frame_t *frame);
 
+/** Send one UTF-8 JSON telemetry message over the active WebSocket connection. */
+esp_err_t ws_streamer_send_text(const char *text);
+
 #ifdef __cplusplus
 }
 #endif

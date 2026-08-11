@@ -168,12 +168,23 @@ menu "Provisioning Configuration"
             so provisioning can still complete at any time.
 
     config EXAMPLE_PROVISION_STA_MAX_RETRY
-        int "STA connection retries before fallback to AP"
+        int "STA reconnect attempts per warning batch"
         default 5
         range 1 20
         help
-            Number of STA connection attempts before giving up and
-            falling back to AP provisioning mode.
+            Number of failed reconnect attempts before logging a prominent
+            warning and resetting the displayed retry counter. Reconnection
+            continues until the configured connection timeout; saved data is
+            not erased and AP mode is not entered on failure.
+
+    config EXAMPLE_PROVISION_STA_CONNECT_TIMEOUT_MS
+        int "STA connection timeout (ms)"
+        default 180000
+        range 10000 600000
+        help
+            Maximum time spent reconnecting to the saved WiFi network. After
+            this timeout, connection attempts stop while saved WiFi credentials
+            and server PC IP remain in NVS. Default is three minutes.
 
     config EXAMPLE_PROVISION_AP_SSID_PREFIX
         string "SoftAP SSID prefix for provisioning"
